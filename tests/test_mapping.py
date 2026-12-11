@@ -84,6 +84,10 @@ for deg in range(90, -1, -5):
     assert prev == list(HOME) or max(abs(x - y) for x, y in zip(q, prev)) < math.radians(40), (deg, q, prev)
     prev = q
 
+# An elbow that drifted a turn (seen live as J3 = -397 deg) must come back as a real bend, not be clamped by the PLC.
+q = solve(person(F, F), hand(F, -U), [0, 0, math.radians(-397), 0, 0, 0])
+assert abs(q[2]) < math.radians(10), q
+
 h = hand(F, Rt)
 assert not fist(h) and grip(h) == 0.0, 'open hand: active, gripper open'
 h[4] = h[8]  # thumb on index tip

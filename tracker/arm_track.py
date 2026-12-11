@@ -122,7 +122,8 @@ def solve(pose, hand, prev):
     A, B = R @ (p[R_EL] - p[R_SH]), R @ (p[R_WR] - p[R_EL])
     q = list(arm_joints(A, B, prev))
     q += wrist_joints(q, tool_frame(hand, R), prev[3:]) if hand is not None else prev[3:]
-    return [y + wrap(x - y) for x, y in zip(q, prev)]
+    # the elbow is a bend (±180°, PLC limit ±160°): unwrapping it would let it drift by 360° and get clamped
+    return [x if i == 2 else y + wrap(x - y) for i, (x, y) in enumerate(zip(q, prev))]
 
 
 class Link:
