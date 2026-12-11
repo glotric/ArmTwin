@@ -1,0 +1,6 @@
+[project]
+name = "armtwin"
+version = "0.1.0"
+description = "Track your arm with a camera, drive a simulated 6-axis robot arm through a TwinCAT PLC"
+requires-python = ">=3.12"
+dependencies = ["mujoco>=3.3", "numpy", "pyads>=3.6", "opencv-python-headless"]

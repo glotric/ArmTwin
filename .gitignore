@@ -1,0 +1,16 @@
+.venv/
+__pycache__/
+MUJOCO_LOG.TXT
+# fetched, see README
+third_party/mujoco_menagerie/
+# TwinCAT build output and per-user files
+twincat/.vs/
+*.~u
+*.bak
+_Boot/
+_CompileInfo/
+_Libraries/
+*.tmc
+*.tclrs
+# local agent tool state
+.claude-flow/

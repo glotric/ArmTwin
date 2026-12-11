@@ -1,0 +1,97 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<TcPlcObject Version="1.1.0.1">
+  <POU Name="MAIN" Id="{087d0a4e-3f8a-47ba-97f2-daee57bf21f1}" SpecialFunc="None">
+    <Declaration><![CDATA[PROGRAM MAIN
+VAR
+    // From the tracker, via arm_sim.py on the Mac: [0] frame sequence, [1..6] joint targets in degrees,
+    // [7] gripper 0 open .. 1 closed, [8] 1 = follow, 0 = hold (fist, or nobody in view).
+    cmd : ARRAY[0..8] OF LREAL;
+    // From the simulated robot: measured joint positions (degrees) and a counter it raises on every write.
+    actualDeg : ARRAY[1..6] OF LREAL;
+    simCount : UDINT;
+    // To the simulated drives: joint position setpoints (degrees) and the gripper (0..1).
+    setpointDeg : ARRAY[1..6] OF LREAL;
+    gripSetpoint : LREAL;
+    // Status: 0 waiting for the robot, 1 holding, 2 following.
+    state : INT;
+    streamFresh : BOOL;
+    velocityDeg : ARRAY[1..6] OF LREAL;
+
+    i : INT;
+    ready : BOOL;
+    seenFrame : BOOL;
+    following : BOOL;
+    lastSequence : LREAL;
+    target : LREAL;
+    err : LREAL;
+    vWant : LREAL;
+    cycleS : LREAL;
+    // System clock in 100 ns. In the user-mode runtime it advances per cycle, so in the Parallels VM it runs at
+    // ~0.53x real time: the arm moves at about half the speeds below (README).
+    now : ULINT;
+    lastFrameAt : ULINT;
+    lastCycleAt : ULINT;
+END_VAR
+VAR CONSTANT
+    MIN_DEG : ARRAY[1..6] OF LREAL := [-350, -350, -160, -350, -350, -350];
+    MAX_DEG : ARRAY[1..6] OF LREAL := [350, 350, 160, 350, 350, 350];
+    VMAX_DEG_S : LREAL := 120;     // joint speed limit
+    AMAX_DEG_S2 : LREAL := 600;    // joint acceleration limit
+    KP : LREAL := 8;               // 1/s: how hard a joint is pulled to a target close by
+    GRIP_PER_S : LREAL := 2;       // gripper: open to closed in 0.5 s
+    FRESH_100NS : ULINT := 5000000; // 500 ms without a new frame: stop
+END_VAR]]></Declaration>
+    <Implementation>
+      <ST><![CDATA[now := F_GetSystemTime();
+cycleS := LIMIT(0.0, ULINT_TO_LREAL(now - lastCycleAt) * 1.0E-7, 0.05);
+lastCycleAt := now;
+
+IF cmd[0] <> lastSequence THEN
+    lastSequence := cmd[0];
+    lastFrameAt := now;
+    seenFrame := TRUE;
+END_IF
+streamFresh := seenFrame AND (now - lastFrameAt < FRESH_100NS);
+
+// Start from where the robot is, so it does not jump when the PLC or the simulator starts.
+IF NOT ready AND simCount <> 0 THEN
+    FOR i := 1 TO 6 DO
+        setpointDeg[i] := actualDeg[i];
+        velocityDeg[i] := 0;
+    END_FOR
+    ready := TRUE;
+END_IF
+
+following := ready AND streamFresh AND (cmd[8] > 0.5);
+IF NOT ready THEN
+    state := 0;
+ELSIF following THEN
+    state := 2;
+ELSE
+    state := 1;
+END_IF
+
+IF ready THEN
+    FOR i := 1 TO 6 DO
+        // Holding: aim at the current setpoint, so the joint brakes at the acceleration limit and stays.
+        IF following THEN
+            target := LIMIT(MIN_DEG[i], cmd[i], MAX_DEG[i]);
+        ELSE
+            target := setpointDeg[i];
+        END_IF
+        err := target - setpointDeg[i];
+        // Fastest speed that still stops at the target without overshoot, capped by the speed limit and KP near it.
+        vWant := MIN(MIN(VMAX_DEG_S, SQRT(2 * AMAX_DEG_S2 * ABS(err))), KP * ABS(err));
+        IF err < 0 THEN
+            vWant := -vWant;
+        END_IF
+        velocityDeg[i] := velocityDeg[i] + LIMIT(-AMAX_DEG_S2 * cycleS, vWant - velocityDeg[i], AMAX_DEG_S2 * cycleS);
+        setpointDeg[i] := LIMIT(MIN_DEG[i], setpointDeg[i] + velocityDeg[i] * cycleS, MAX_DEG[i]);
+    END_FOR
+    IF following THEN
+        gripSetpoint := gripSetpoint + LIMIT(-GRIP_PER_S * cycleS, LIMIT(0.0, cmd[7], 1.0) - gripSetpoint, GRIP_PER_S * cycleS);
+    END_IF
+END_IF]]></ST>
+    </Implementation>
+  </POU>
+</TcPlcObject>
