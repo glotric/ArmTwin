@@ -87,6 +87,12 @@ for deg in range(90, -1, -5):
 # An elbow that drifted a turn (seen live as J3 = -397 deg) must come back as a real bend, not be clamped by the PLC.
 q = solve(person(F, F), hand(F, -U), [0, 0, math.radians(-397), 0, 0, 0])
 assert abs(q[2]) < math.radians(10), q
+# Joints wound up as seen live (J1 +342, J2 +386, J5 +261) must stay inside the PLC's ±350° and keep their angle.
+wound = [math.radians(d) for d in (342, 386, -98, -200, 261, 32)]
+q = solve(person(F, F), hand(F, -U), wound)
+assert all(abs(x) <= math.radians(340) for x in q), [round(math.degrees(x)) for x in q]
+ref = solve(person(F, F), hand(F, -U), list(HOME))
+assert all(abs(wrap(x - y)) < 1e-6 for x, y in zip(q, ref)), (q, ref)
 
 h = hand(F, Rt)
 assert not fist(h) and grip(h) == 0.0, 'open hand: active, gripper open'

@@ -24,6 +24,7 @@ OPEN, CLOSED = 0.8, 0.25  # thumb-to-index-tip distance / palm length: gripper o
 # UR5e at all joints 0 (measured in MuJoCo): tool frame columns x, y, z in the robot base frame.
 M = np.array([[1, 0, 0], [0, 0, -1], [0, 1, 0]], float)
 HOME = [0.0, -math.pi / 2, math.pi / 2, -math.pi / 2, -math.pi / 2, 0.0]  # UR5e home, radians
+LIMIT = math.radians(340)  # inside the PLC's ±350° joint limit (twincat MAIN.MAX_DEG)
 
 
 def unit(v):
@@ -123,7 +124,9 @@ def solve(pose, hand, prev):
     q = list(arm_joints(A, B, prev))
     q += wrist_joints(q, tool_frame(hand, R), prev[3:]) if hand is not None else prev[3:]
     # the elbow is a bend (±180°, PLC limit ±160°): unwrapping it would let it drift by 360° and get clamped
-    return [x if i == 2 else y + wrap(x - y) for i, (x, y) in enumerate(zip(q, prev))]
+    out = [x if i == 2 else y + wrap(x - y) for i, (x, y) in enumerate(zip(q, prev))]
+    # the others may wind up past the PLC's ±350° and get stuck there: take the same angle one turn back instead
+    return [x - math.copysign(2 * math.pi, x) if abs(x) > LIMIT else x for x in out]
 
 
 class Link:
