@@ -35,8 +35,15 @@ One-time setup on the Mac (models are a sparse clone of MuJoCo Menagerie, 45 MB)
 git clone --depth 1 --filter=blob:none --sparse https://github.com/google-deepmind/mujoco_menagerie.git third_party/mujoco_menagerie && git -C third_party/mujoco_menagerie sparse-checkout set universal_robots_ur5e robotiq_2f85
 ```
 
-On the Jetson: `~/armtwin/` holds `arm_track.py` and `stream.py` (copy them with scp), `~/models/` holds
+On the Jetson: `~/armtwin/` holds `arm_track.py`, `rtmw3d.py` and `stream.py` (copy them with scp), `~/models/` holds
 `pose_landmarker_full.task` and `hand_landmarker.task`; it uses the Dubli vision venv (MediaPipe 1.3).
+
+GPU tracking (`--rtmw3d`, ~23 frames/s instead of ~4): one RTMW3D-x model for body and both hands, as a TensorRT
+engine built once on the Jetson (~12 min):
+
+```bash
+cd ~/models && curl -L -o rtmw3d-x-384x288.onnx https://huggingface.co/Soykaf/RTMW3D-x/resolve/main/onnx/rtmw3d-x_8xb64_cocktail14-384x288-b0a0eab7_20240626.onnx && /usr/src/tensorrt/bin/trtexec --onnx=rtmw3d-x-384x288.onnx --saveEngine=rtmw3d-x-384x288-fp16.engine --fp16 --memPoolSize=workspace:1024
+```
 
 1. PLC: open `twincat/ArmTwin.sln` in XAE, target 10.211.55.3.1.1, Activate Configuration (the 7-day TC3 trial
    license must be valid). It replaces whatever the runtime ran before (e.g. Dubli's PLC).
@@ -48,6 +55,7 @@ On the Jetson: `~/armtwin/` holds `arm_track.py` and `stream.py` (copy them with
    ```bash
    ssh -L 5600:127.0.0.1:5600 -L 8091:127.0.0.1:8091 -R 5700:127.0.0.1:5700 jetson 'cd armtwin && ~/dubli-vision-venv/bin/python -u arm_track.py "tcp://127.0.0.1:5600?listen=1" --serve 8091 --send 127.0.0.1:5700'
    ```
+   Add `--rtmw3d ~/models/rtmw3d-x-384x288-fp16.engine` (inside the quotes) to track on the GPU instead of MediaPipe.
 4. Webcam (Mac):
    ```bash
    ffmpeg -f avfoundation -pixel_format nv12 -framerate 30 -video_size 1280x720 -i "0:none" -c:v libx264 -preset ultrafast -tune zerolatency -g 30 -b:v 2M -f mpegts tcp://127.0.0.1:5600
@@ -81,6 +89,7 @@ takes ~1 s. On a real controller the figures hold as written.
 
 ```bash
 uv run python tests/test_mapping.py   # tracker math against MuJoCo's UR5e kinematics: no camera, PLC or Jetson
+uv run python tests/test_rtmw3d.py    # RTMW3D crop and decode with a fake engine: no GPU
 uv run python tests/test_plc.py       # the PLC alone (plays tracker and robot); stop arm_sim.py first
 ```
 
@@ -88,4 +97,5 @@ uv run python tests/test_plc.py       # the PLC alone (plays tracker and robot);
 
 - Joint signs and the pose model's left/right labels are verified in the test but not yet with a real person.
 - No following-error check (setpoint vs measured) and no collision checking between robot and pedestal or floor.
-- ~4 frames/s on the Jetson CPU (pose + hand models); the PLC's speed profile smooths the steps.
+- MediaPipe runs ~4 frames/s on the Jetson CPU; `--rtmw3d` runs ~23 on its GPU (26 ms GPU, 10 ms crop on the CPU).
+- RTMW3D turns pixels into metres with a typical adult's shoulder width and torso height, not a calibration.

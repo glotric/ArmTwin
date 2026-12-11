@@ -161,11 +161,11 @@ def draw(frame, pose_px, hand_px, active, q, g, linked, fps):
     w = frame.shape[1]
     frame = cv2.flip(frame, 1)
     m = lambda p: (int(w - p[0]), int(p[1]))
-    if pose_px:
+    if pose_px is not None:
         for a, b in ((L_SH, R_SH), (R_SH, R_EL), (R_EL, R_WR), (R_SH, R_HIP), (L_SH, L_HIP), (L_HIP, R_HIP)):
             arm = (a, b) in ((R_SH, R_EL), (R_EL, R_WR))
             cv2.line(frame, m(pose_px[a]), m(pose_px[b]), (0, 200, 255) if arm else (160, 160, 160), 5)
-    for p in hand_px or []:
+    for p in ([] if hand_px is None else hand_px):
         cv2.circle(frame, m(p), 4, (0, 255, 0), -1)
     lines = ['FOLLOWING' if active else 'HOLD (fist or nobody)',
              '  '.join(f'J{i + 1} {math.degrees(x):+.0f}' for i, x in enumerate(q[:3])),
@@ -184,36 +184,25 @@ def main():
     ap.add_argument('--send', default='127.0.0.1:5700', help="arm_sim.py's address (through the SSH tunnel)")
     ap.add_argument('--pose-model', default=os.path.expanduser('~/models/pose_landmarker_full.task'))
     ap.add_argument('--hand-model', default=os.path.expanduser('~/models/hand_landmarker.task'))
+    ap.add_argument('--rtmw3d', metavar='ENGINE', help='track with RTMW3D on the GPU (TensorRT engine) instead of '
+                    'MediaPipe on the CPU, e.g. ~/models/rtmw3d-x-384x288-fp16.engine')
     a = ap.parse_args()
 
-    import mediapipe as mp
-    from mediapipe.tasks.python import BaseOptions, vision
     import stream
-    video = vision.RunningMode.VIDEO
-    poser = vision.PoseLandmarker.create_from_options(vision.PoseLandmarkerOptions(
-        base_options=BaseOptions(model_asset_path=a.pose_model), running_mode=video, num_poses=1))
-    hander = vision.HandLandmarker.create_from_options(vision.HandLandmarkerOptions(
-        base_options=BaseOptions(model_asset_path=a.hand_model), running_mode=video, num_hands=2))
+    if a.rtmw3d:
+        import rtmw3d
+        detect = rtmw3d.Tracker(os.path.expanduser(a.rtmw3d))
+    else:
+        detect = mediapipe_detector(a.pose_model, a.hand_model)
     link, out = Link(a.send), stream.LiveOut(a.serve) if a.serve else None
-    q, g, last, ms, fps = list(HOME), 0.0, None, 0, 0.0
+    q, g, last, fps = list(HOME), 0.0, None, 0.0
     for _, frame, _ in stream.frames([a.src]):
         now = time.monotonic()
-        ms = max(ms + 1, int(now * 1000))  # the landmarkers need strictly increasing timestamps
-        img = mp.Image(image_format=mp.ImageFormat.SRGB, data=cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))
-        pres, hres = poser.detect_for_video(img, ms), hander.detect_for_video(img, ms)
-        h, w = frame.shape[:2]
-        pose = [(p.x, p.y, p.z) for p in pres.pose_world_landmarks[0]] if pres.pose_world_landmarks else None
-        pose_px = [(p.x * w, p.y * h) for p in pres.pose_landmarks[0]] if pres.pose_landmarks else None
-        hand = hand_px = None
-        for world, marks, side in zip(hres.hand_world_landmarks, hres.hand_landmarks, hres.handedness):
-            if side[0].category_name == 'Right':  # the user's own side on this camera (checked live in Dubli)
-                hand = [(p.x, p.y, p.z) for p in world]
-                hand_px = [(p.x * w, p.y * h) for p in marks]
-                break
-        active = pose is not None and not (hand and fist(hand))
+        pose, pose_px, hand, hand_px = detect(frame)
+        active = pose is not None and not (hand is not None and fist(hand))
         if active:
             q = solve(pose, hand, q)
-            if hand:
+            if hand is not None:
                 g = grip(hand)
         linked = link.send(active, q, g)
         if last:
@@ -223,8 +212,32 @@ def main():
             out.write(draw(frame, pose_px, hand_px, active, q, g, linked, fps))
         else:
             print(active, [round(math.degrees(x)) for x in q], round(g, 2), flush=True)
-    poser.close()
-    hander.close()
+
+
+def mediapipe_detector(pose_model, hand_model):
+    """frame (BGR) -> (pose 33 world landmarks or None, pose pixels, right hand 21 world landmarks or None, pixels)."""
+    import mediapipe as mp
+    from mediapipe.tasks.python import BaseOptions, vision
+    video = vision.RunningMode.VIDEO
+    poser = vision.PoseLandmarker.create_from_options(vision.PoseLandmarkerOptions(
+        base_options=BaseOptions(model_asset_path=pose_model), running_mode=video, num_poses=1))
+    hander = vision.HandLandmarker.create_from_options(vision.HandLandmarkerOptions(
+        base_options=BaseOptions(model_asset_path=hand_model), running_mode=video, num_hands=2))
+    ms = 0
+
+    def detect(frame):
+        nonlocal ms
+        ms = max(ms + 1, int(time.monotonic() * 1000))  # the landmarkers need strictly increasing timestamps
+        img = mp.Image(image_format=mp.ImageFormat.SRGB, data=cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))
+        pres, hres = poser.detect_for_video(img, ms), hander.detect_for_video(img, ms)
+        h, w = frame.shape[:2]
+        pose = [(p.x, p.y, p.z) for p in pres.pose_world_landmarks[0]] if pres.pose_world_landmarks else None
+        pose_px = [(p.x * w, p.y * h) for p in pres.pose_landmarks[0]] if pres.pose_landmarks else None
+        for world, marks, side in zip(hres.hand_world_landmarks, hres.hand_landmarks, hres.handedness):
+            if side[0].category_name == 'Right':  # the user's own side on this camera (checked live in Dubli)
+                return pose, pose_px, [(p.x, p.y, p.z) for p in world], [(p.x * w, p.y * h) for p in marks]
+        return pose, pose_px, None, None
+    return detect
 
 
 if __name__ == '__main__':
